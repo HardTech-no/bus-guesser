@@ -25,6 +25,8 @@ button { padding: 10px 16px; border: none; border-radius: 8px; font-weight: 600;
 button:hover { opacity: .9; }
 button:disabled { opacity: .45; cursor: not-allowed; }
 select { padding: 6px 10px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; font-size: 1rem; }
+.learn-only, body.learn .quiz-only { display: none !important; }
+body.learn .learn-only { display: flex !important; }
 .btn-guess { background: #22c55e; color: #052e16; }
 .btn-hint { background: #f59e0b; color: #451a03; }
 .btn-skip { background: #475569; color: #f8fafc; }
@@ -38,11 +40,14 @@ select { padding: 6px 10px; border-radius: 8px; border: 1px solid #475569; backg
 <body>
 <header>
   <h1><span class="badge">SG</span> Bus Route Guesser</h1>
+  <select id="mode" aria-label="Mode">
+    <option value="quiz">Quiz</option><option value="learn">Learn</option><option value="review">Review my mistakes</option>
+  </select>
   <select id="region" aria-label="Region">
     <option value="">All Singapore</option><option>North</option><option>North-East</option>
     <option>East</option><option>West</option><option>Central</option>
   </select>
-  <div class="stats">
+  <div class="stats quiz-only">
     <span>Score: <b id="score">0</b></span>
     <span>Streak: <b id="streak">0</b></span>
   </div>
@@ -55,13 +60,20 @@ select { padding: 6px 10px; border-radius: 8px; border: 1px solid #475569; backg
     <span><i class="dot" style="background:#22c55e"></i>Start</span>
     <span><i class="dot" style="background:#ef4444"></i>End</span>
     <span>Solid: direction 1</span>
-    <span>Dashed: direction 2</span>
-    <span><i class="dot" style="background:#9333ea"></i>Your wrong guess</span>
+    <span class="quiz-only">Dashed: direction 2</span>
+    <span class="quiz-only"><i class="dot" style="background:#9333ea"></i>Your wrong guess</span>
     <span id="route-type-tag">Loading Singapore bus network...</span>
   </div>
   <div class="hint-box" id="hint-text"></div>
   <div class="status-box" id="status-text" aria-live="polite">Loading bus data...</div>
-  <div class="row">
+  <div class="row learn-only">
+    <button class="btn-skip" id="prev-btn">Previous</button>
+    <input type="text" id="learn-input" aria-label="Bus number" placeholder="Bus no." autocomplete="off">
+    <button class="btn-guess" id="show-btn">Show</button>
+    <button class="btn-skip" id="forward-btn">Next</button>
+    <button class="btn-hint" id="dir-btn">Other direction</button>
+  </div>
+  <div class="row quiz-only">
     <input type="text" id="guess-input" placeholder="Bus no. (e.g. 190, 96, 14A)" disabled autocomplete="off">
     <button class="btn-guess" id="guess-btn" disabled>Guess</button>
     <button class="btn-hint" id="hint-btn" disabled>Hint (0/2)</button>
@@ -98,7 +110,69 @@ L.tileLayer("https://www.onemap.gov.sg/maps/tiles/Default/{z}/{x}/{y}.png", {
 
 const routeLayer = L.layerGroup().addTo(map);
 const wrongLayer = L.layerGroup().addTo(map);
-let pool = [];
+let pool = [], missed = false, learnKey = null, learnDir = 0;
+const STORE = "busGuesserMistakes";
+let mistakes = new Set();
+try { mistakes = new Set(JSON.parse(localStorage.getItem(STORE)) || []); } catch {}
+function saveMistakes() {
+  try { localStorage.setItem(STORE, JSON.stringify([...mistakes])); } catch {}
+}
+function addMistake() {
+  missed = true;
+  mistakes.add(currentService);
+  saveMistakes();
+}
+const findKey = number => Object.keys(servicesData).find(k => k.toUpperCase() === number);
+
+// Learn mode: one direction of one service, with every stop tappable
+function showRoute(key) {
+  learnKey = key;
+  routeLayer.clearLayers();
+  const { name, routes } = servicesData[key];
+  learnDir %= routes.length;
+  const codes = routes[learnDir].filter(c => stopsData[c]);
+  const points = toLatLngs(codes);
+  const line = L.polyline(points, { color: "#e11d48", weight: 5 }).addTo(routeLayer);
+  codes.forEach((code, i) => {
+    const end = i === 0 ? "#22c55e" : i === codes.length - 1 ? "#ef4444" : null;
+    L.circleMarker(points[i], { radius: end ? 8 : 5, color: end ? "#fff" : "#e11d48", weight: 2, fillColor: end || "#fff", fillOpacity: 1 })
+      .bindPopup(`${i + 1}. ${stopName(code)} (${code})`).addTo(routeLayer);
+  });
+  map.invalidateSize();
+  if (points.length) map.fitBounds(line.getBounds(), { padding: [30, 30] });
+  $("learn-input").value = key;
+  $("dir-btn").disabled = routes.length < 2;
+  routeTypeTag.textContent = `Direction ${learnDir + 1} of ${routes.length}`;
+  statusText.className = "status-box";
+  statusText.textContent = `Bus ${key}: ${stopName(codes[0])} to ${stopName(codes[codes.length - 1])}, ${codes.length} stops. Tap a dot to see its name.`;
+}
+
+function stepRoute(step) {
+  if (!pool.length) return;
+  const i = pool.indexOf(learnKey);
+  learnDir = 0;
+  showRoute(pool[i < 0 ? 0 : (i + step + pool.length) % pool.length]);
+}
+
+// Rebuild the list for the chosen mode and region, then show something from it
+function refresh() {
+  if (!serviceKeys.length) return;
+  const mode = $("mode").value;
+  if (!roundOver) setStreak(0); // leaving a round unfinished counts as giving up
+  document.body.classList.toggle("learn", mode === "learn");
+  pool = buildPool($("region").value);
+  if (mode === "review") pool = pool.filter(k => mistakes.has(k));
+  wrongLayer.clearLayers();
+  hintText.textContent = "";
+  if (mode === "learn") {
+    roundOver = true;
+    pool = [...pool].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    learnDir = 0;
+    showRoute(pool.includes(learnKey) ? learnKey : pool[0]);
+  } else {
+    startNewRound();
+  }
+}
 
 // Approximate regions: each stop counts towards the region of its nearest town [lat, lng]
 const TOWNS = {
@@ -137,8 +211,7 @@ function initGame() {
     serviceKeys = Object.keys(servicesData).filter(k =>
       /^\d+[A-Z]?$/i.test(k) && servicesData[k].routes?.[0]?.length >= 8);
     if (!serviceKeys.length) throw new Error("No usable bus services in the data");
-    pool = buildPool($("region").value);
-    startNewRound();
+    refresh();
   } catch (err) {
     routeTypeTag.textContent = "No bus data";
     statusText.className = "status-box error";
@@ -160,6 +233,22 @@ function setStreak(value) {
 }
 
 function startNewRound() {
+  missed = false;
+  if ($("mode").value === "review") {
+    pool = buildPool($("region").value).filter(k => mistakes.has(k));
+    if (!pool.length) {
+      roundOver = true;
+      routeLayer.clearLayers();
+      wrongLayer.clearLayers();
+      hintText.textContent = "";
+      guessInput.disabled = guessBtn.disabled = hintBtn.disabled = skipBtn.disabled = true;
+      nextBtn.style.display = "none";
+      routeTypeTag.textContent = "Review";
+      statusText.className = "status-box";
+      statusText.textContent = "No mistakes to review here. Play a quiz or pick another region.";
+      return;
+    }
+  }
   roundOver = false;
   hintLevel = 0;
   routeLayer.clearLayers();
@@ -230,10 +319,17 @@ function submitGuess() {
     score += points;
     $("score").textContent = score;
     setStreak(streak + 1);
+    if ($("mode").value === "review" && !missed) {
+      mistakes.delete(currentService);
+      saveMistakes();
+    }
     endRound(true, `Correct! It's Bus ${currentService} (+${points} pts).`);
   } else {
     const found = showWrongRoute(raw);
-    if (found) setStreak(0);
+    if (found) {
+      setStreak(0);
+      addMistake();
+    }
     statusText.className = "status-box error";
     statusText.textContent = found
       ? `Not Bus ${raw} (its route is in purple). Try again or use a hint!`
@@ -262,15 +358,27 @@ guessInput.addEventListener("keydown", e => {
 hintBtn.addEventListener("click", revealHint);
 skipBtn.addEventListener("click", () => {
   setStreak(0);
+  addMistake();
   endRound(false, `Skipped! The answer was Bus ${currentService}.`);
 });
 nextBtn.addEventListener("click", startNewRound);
-$("region").addEventListener("change", e => {
-  if (!serviceKeys.length) return;
-  if (!roundOver) setStreak(0); // changing region mid-round counts as giving up
-  pool = buildPool(e.target.value);
-  startNewRound();
-});
+$("region").addEventListener("change", refresh);
+$("mode").addEventListener("change", refresh);
+$("prev-btn").addEventListener("click", () => stepRoute(-1));
+$("forward-btn").addEventListener("click", () => stepRoute(1));
+$("dir-btn").addEventListener("click", () => { learnDir++; showRoute(learnKey); });
+function showTyped() {
+  const key = findKey($("learn-input").value.trim().toUpperCase());
+  if (!key) {
+    statusText.className = "status-box error";
+    statusText.textContent = "No such bus service. Check the number.";
+    return;
+  }
+  learnDir = 0;
+  showRoute(key);
+}
+$("show-btn").addEventListener("click", showTyped);
+$("learn-input").addEventListener("keydown", e => { if (e.key === "Enter") showTyped(); });
 initGame();
 </script>
 </body>
