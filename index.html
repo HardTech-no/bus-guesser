@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SG Bus Guesser</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+body { background: #0f172a; color: #f8fafc; display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden; }
+header, .controls { background: #1e293b; padding: 12px 20px; z-index: 1000; }
+header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid #334155; }
+h1 { font-size: 1.15rem; display: flex; align-items: center; gap: 8px; }
+.badge { background: #ef4444; font-size: .72rem; padding: 2px 7px; border-radius: 6px; }
+.stats { display: flex; gap: 16px; font-size: .9rem; font-weight: 600; color: #cbd5e1; }
+.stats b { color: #38bdf8; }
+#map { flex: 1; min-height: 0; width: 100%; background: #cbd5e1; }
+.controls { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid #334155; }
+.row, .legend { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.legend { gap: 14px; font-size: .78rem; color: #94a3b8; }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; }
+input { flex: 1; min-width: 140px; padding: 10px 14px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #fff; font-size: 1rem; font-weight: 600; text-transform: uppercase; }
+input:focus { outline: none; border-color: #38bdf8; }
+button { padding: 10px 16px; border: none; border-radius: 8px; font-weight: 600; font-size: .92rem; cursor: pointer; }
+button:hover { opacity: .9; }
+button:disabled { opacity: .45; cursor: not-allowed; }
+.btn-guess { background: #22c55e; color: #052e16; }
+.btn-hint { background: #f59e0b; color: #451a03; }
+.btn-skip { background: #475569; color: #f8fafc; }
+.btn-next { background: #38bdf8; color: #082f49; display: none; }
+.status-box { font-size: .92rem; min-height: 22px; color: #e2e8f0; }
+.success { color: #4ade80; font-weight: 600; }
+.error { color: #f87171; font-weight: 600; }
+.hint-box { font-size: .85rem; color: #fcd34d; }
+</style>
+</head>
+<body>
+<header>
+  <h1><span class="badge">SG</span> Bus Route Guesser</h1>
+  <div class="stats">
+    <span>Score: <b id="score">0</b></span>
+    <span>Streak: <b id="streak">0</b></span>
+  </div>
+</header>
+
+<div id="map"></div>
+
+<div class="controls">
+  <div class="legend">
+    <span><i class="dot" style="background:#22c55e"></i>Start</span>
+    <span><i class="dot" style="background:#ef4444"></i>End</span>
+    <span>Solid: direction 1</span>
+    <span>Dashed: direction 2</span>
+    <span id="route-type-tag">Loading Singapore bus network...</span>
+  </div>
+  <div class="hint-box" id="hint-text"></div>
+  <div class="status-box" id="status-text" aria-live="polite">Loading bus data...</div>
+  <div class="row">
+    <input type="text" id="guess-input" placeholder="Bus no. (e.g. 190, 96, 14A)" disabled autocomplete="off">
+    <button class="btn-guess" id="guess-btn" disabled>Guess</button>
+    <button class="btn-hint" id="hint-btn" disabled>Hint (0/2)</button>
+    <button class="btn-skip" id="skip-btn" disabled>Give Up</button>
+    <button class="btn-next" id="next-btn">Next Route →</button>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="busdata.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const statusText = $("status-text"), routeTypeTag = $("route-type-tag");
+const guessInput = $("guess-input"), guessBtn = $("guess-btn"), hintBtn = $("hint-btn");
+const skipBtn = $("skip-btn"), nextBtn = $("next-btn"), hintText = $("hint-text");
+
+if (typeof L === "undefined") {
+  statusText.className = "status-box error";
+  statusText.textContent = "Map library failed to load. Check your internet connection.";
+  throw new Error("Leaflet not loaded");
+}
+
+const map = L.map("map", {
+  center: [1.3521, 103.8198], zoom: 12, minZoom: 11,
+  maxBounds: [[1.144, 103.535], [1.494, 104.502]]
+});
+
+L.tileLayer("https://www.onemap.gov.sg/maps/tiles/Default/{z}/{x}/{y}.png", {
+  detectRetina: true, minZoom: 11, maxZoom: 19,
+  attribution: '<img src="https://www.onemap.gov.sg/web-assets/images/logo/om_logo.png" style="height:16px;width:16px;vertical-align:middle" alt=""> ' +
+    '<a href="https://www.onemap.gov.sg/">OneMap</a> &copy; contributors | ' +
+    '<a href="https://www.sla.gov.sg/">Singapore Land Authority</a> | Bus data: LTA DataMall'
+}).addTo(map);
+
+const routeLayer = L.layerGroup().addTo(map);
+let stopsData = {}, servicesData = {}, serviceKeys = [];
+let currentService = null, score = 0, streak = 0, hintLevel = 0, roundOver = true;
+
+function initGame() {
+  try {
+    if (!window.BUS_DATA) throw new Error("busdata.js not found. Run get_lta_data.py and keep both files in the same folder.");
+    ({ stops: stopsData, services: servicesData } = window.BUS_DATA);
+    // Each service holds its own stop lists: { name, routes: [[stopCode, ...], ...] }
+    serviceKeys = Object.keys(servicesData).filter(k =>
+      /^\d+[A-Z]?$/i.test(k) && servicesData[k].routes?.[0]?.length >= 8);
+    if (!serviceKeys.length) throw new Error("No usable bus services in the data");
+    startNewRound();
+  } catch (err) {
+    routeTypeTag.textContent = "No bus data";
+    statusText.className = "status-box error";
+    statusText.textContent = "Could not load bus data: " + err.message;
+  }
+}
+
+// Stop data is [lng, lat, name, road]; Leaflet wants [lat, lng]
+const toLatLngs = codes => codes.filter(c => stopsData[c]).map(c => [stopsData[c][1], stopsData[c][0]]);
+const stopName = code => stopsData[code]?.[2] ?? "Unknown";
+
+function addDot(latlng, fill) {
+  L.circleMarker(latlng, { radius: 7, fillColor: fill, color: "#fff", weight: 2, fillOpacity: 1 }).addTo(routeLayer);
+}
+
+function setStreak(value) {
+  streak = value;
+  $("streak").textContent = streak;
+}
+
+function startNewRound() {
+  roundOver = false;
+  hintLevel = 0;
+  routeLayer.clearLayers();
+  hintText.textContent = "";
+  statusText.className = "status-box";
+  statusText.textContent = "Which Singapore bus service follows this route?";
+  guessInput.value = "";
+  guessInput.disabled = guessBtn.disabled = hintBtn.disabled = skipBtn.disabled = false;
+  hintBtn.textContent = "Hint (0/2)";
+  nextBtn.style.display = "none";
+
+  const previous = currentService;
+  do {
+    currentService = serviceKeys[Math.floor(Math.random() * serviceKeys.length)];
+  } while (currentService === previous && serviceKeys.length > 1);
+
+  const [dir1, dir2] = servicesData[currentService].routes;
+  const latlngs1 = toLatLngs(dir1);
+  const line = L.polyline(latlngs1, { color: "#e11d48", weight: 5, opacity: .88 }).addTo(routeLayer);
+  if (dir2?.length) {
+    L.polyline(toLatLngs(dir2), { color: "#2563eb", weight: 3, opacity: .65, dashArray: "6, 6" }).addTo(routeLayer);
+  }
+
+  map.invalidateSize();
+  if (latlngs1.length) {
+    addDot(latlngs1[0], "#22c55e");
+    addDot(latlngs1[latlngs1.length - 1], "#ef4444");
+    map.fitBounds(line.getBounds(), { padding: [45, 45] });
+  }
+
+  const isLoop = dir1[0] === dir1[dir1.length - 1];
+  routeTypeTag.textContent = isLoop ? "Type: Loop Service" : dir2?.length ? "Type: Two-way Service" : "Type: One-way Service";
+  guessInput.focus();
+}
+
+function revealHint() {
+  if (roundOver || hintLevel >= 2) return;
+  hintLevel++;
+  hintBtn.textContent = `Hint (${hintLevel}/2)`;
+  const { name, routes } = servicesData[currentService];
+  const dir1 = routes[0];
+  let text = `Hint 1: Starts at "${stopName(dir1[0])}" (${dir1.length} stops in direction 1).`;
+  if (hintLevel === 2) {
+    text += ` Hint 2: ${name || `${stopName(dir1[0])} ↔ ${stopName(dir1[dir1.length - 1])}`}`;
+    hintBtn.disabled = true;
+  }
+  hintText.textContent = text;
+}
+
+function submitGuess() {
+  if (roundOver) return;
+  const raw = guessInput.value.trim().toUpperCase();
+  if (!raw) return;
+  if (raw === currentService.toUpperCase()) {
+    const points = 10 - hintLevel * 3;
+    score += points;
+    $("score").textContent = score;
+    setStreak(streak + 1);
+    endRound(true, `Correct! It's Bus ${currentService} (+${points} pts).`);
+  } else {
+    setStreak(0);
+    statusText.className = "status-box error";
+    statusText.textContent = `Not Bus ${raw}. Try again or use a hint!`;
+    guessInput.select();
+  }
+}
+
+function endRound(won, message) {
+  roundOver = true;
+  const { name } = servicesData[currentService];
+  statusText.className = `status-box ${won ? "success" : "error"}`;
+  statusText.textContent = message + (name ? ` (${name})` : "");
+  guessInput.disabled = guessBtn.disabled = hintBtn.disabled = skipBtn.disabled = true;
+  nextBtn.style.display = "inline-block";
+  nextBtn.focus();
+}
+
+guessBtn.addEventListener("click", submitGuess);
+guessInput.addEventListener("keydown", e => {
+  if (e.key === "Enter") {
+    e.preventDefault(); // stops this same key press from also clicking "Next Route"
+    submitGuess();
+  }
+});
+hintBtn.addEventListener("click", revealHint);
+skipBtn.addEventListener("click", () => {
+  setStreak(0);
+  endRound(false, `Skipped! The answer was Bus ${currentService}.`);
+});
+nextBtn.addEventListener("click", startNewRound);
+initGame();
+</script>
+</body>
+</html>
