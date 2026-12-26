@@ -41,7 +41,8 @@ body.over:not(.learn) #keypad { display: none; }
 .error { color: #f87171; font-weight: 600; }
 .hint-box { font-size: .85rem; color: #fcd34d; }
 body:not(.kb) #keypad { display: none; }
-#keypad .hide { grid-column: span 2; }
+#keypad .letter { display: none; background: #1d4ed8; }
+#keypad.abc .letter { display: block; }
 .controls { padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
 header { padding-top: calc(12px + env(safe-area-inset-top, 0px)); }
 .leaflet-control-attribution { font-size: 9px; }
@@ -143,6 +144,7 @@ banner.setAttribute("role", "status");
 map.getContainer().appendChild(banner);
 
 function setKeypad(open) {
+  $("keypad").classList.remove("abc");
   document.body.classList.toggle("kb", open);
   map.invalidateSize();
 }
@@ -157,12 +159,12 @@ function setOver(over) {
 // On-screen keys: digits plus only the suffix letters that real services use
 function buildKeypad() {
   const suffixes = [...new Set(serviceKeys.map(k => k.replace(/\d/g, "").toUpperCase()).filter(Boolean))].sort();
-  for (const key of [..."1234567890", ...suffixes, "⌫", "Hide", "Enter"]) {
+  for (const key of [..."1234567890", "ABC", "⌫", "Hide", "Enter", ...suffixes]) {
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = key;
     if (key === "Enter") button.className = "enter";
-    if (key === "Hide") button.className = "hide";
+    if (suffixes.includes(key)) button.className = "letter";
     button.addEventListener("click", () => pressKey(key));
     $("keypad").appendChild(button);
   }
@@ -172,6 +174,7 @@ function pressKey(key) {
   const learning = $("mode").value === "learn";
   const input = $(learning ? "learn-input" : "guess-input");
   if (key === "Hide") return setKeypad(false);
+  if (key === "ABC") return $("keypad").classList.toggle("abc"); // show or hide the letters
   if (input.disabled) return;
   if (key === "Enter") {
     setKeypad(false); // close first so the map fits the route at full size
@@ -181,6 +184,7 @@ function pressKey(key) {
   else if (learning && findKey(input.value.toUpperCase()) === learnKey && /\d/.test(key) && input.dataset.fresh) input.value = key;
   else input.value = (input.value + key).slice(0, 5);
   delete input.dataset.fresh;
+  $("keypad").classList.remove("abc"); // a suffix comes last, so fold the letters away
 }
 let pool = [], missed = false, learnKey = null, learnDir = 0;
 const STORE = "busGuesserMistakes";
