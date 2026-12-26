@@ -24,6 +24,7 @@ input:focus { outline: none; border-color: #38bdf8; }
 button { padding: 10px 16px; border: none; border-radius: 8px; font-weight: 600; font-size: .92rem; cursor: pointer; }
 button:hover { opacity: .9; }
 button:disabled { opacity: .45; cursor: not-allowed; }
+select { padding: 6px 10px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; font-size: 1rem; }
 .btn-guess { background: #22c55e; color: #052e16; }
 .btn-hint { background: #f59e0b; color: #451a03; }
 .btn-skip { background: #475569; color: #f8fafc; }
@@ -37,6 +38,10 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 <body>
 <header>
   <h1><span class="badge">SG</span> Bus Route Guesser</h1>
+  <select id="region" aria-label="Region">
+    <option value="">All Singapore</option><option>North</option><option>North-East</option>
+    <option>East</option><option>West</option><option>Central</option>
+  </select>
   <div class="stats">
     <span>Score: <b id="score">0</b></span>
     <span>Streak: <b id="streak">0</b></span>
@@ -51,6 +56,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     <span><i class="dot" style="background:#ef4444"></i>End</span>
     <span>Solid: direction 1</span>
     <span>Dashed: direction 2</span>
+    <span><i class="dot" style="background:#9333ea"></i>Your wrong guess</span>
     <span id="route-type-tag">Loading Singapore bus network...</span>
   </div>
   <div class="hint-box" id="hint-text"></div>
@@ -91,6 +97,35 @@ L.tileLayer("https://www.onemap.gov.sg/maps/tiles/Default/{z}/{x}/{y}.png", {
 }).addTo(map);
 
 const routeLayer = L.layerGroup().addTo(map);
+const wrongLayer = L.layerGroup().addTo(map);
+let pool = [];
+
+// Approximate regions: each stop counts towards the region of its nearest town [lat, lng]
+const TOWNS = {
+  "North": [[1.436,103.786],[1.429,103.836],[1.449,103.820]],
+  "North-East": [[1.392,103.895],[1.405,103.902],[1.371,103.892],[1.370,103.849],[1.350,103.873]],
+  "East": [[1.353,103.944],[1.324,103.930],[1.373,103.949],[1.360,103.990]],
+  "West": [[1.333,103.742],[1.339,103.706],[1.320,103.650],[1.385,103.744],[1.349,103.750],[1.315,103.765],[1.378,103.763]],
+  "Central": [[1.304,103.832],[1.284,103.851],[1.334,103.850],[1.351,103.848],[1.294,103.806],[1.282,103.819],[1.316,103.887],[1.303,103.906],[1.330,103.790]]
+};
+function regionOf([lat, lng]) {
+  let best, bestDist = Infinity;
+  for (const [region, towns] of Object.entries(TOWNS)) {
+    for (const [a, b] of towns) {
+      const d = (lat - a) ** 2 + (lng - b) ** 2;
+      if (d < bestDist) { best = region; bestDist = d; }
+    }
+  }
+  return best;
+}
+// A service belongs to a region if at least 30% of its direction 1 stops are there
+function buildPool(region) {
+  if (!region) return serviceKeys;
+  return serviceKeys.filter(k => {
+    const points = toLatLngs(servicesData[k].routes[0]);
+    return points.filter(p => regionOf(p) === region).length >= points.length * 0.3;
+  });
+}
 let stopsData = {}, servicesData = {}, serviceKeys = [];
 let currentService = null, score = 0, streak = 0, hintLevel = 0, roundOver = true;
 
@@ -102,6 +137,7 @@ function initGame() {
     serviceKeys = Object.keys(servicesData).filter(k =>
       /^\d+[A-Z]?$/i.test(k) && servicesData[k].routes?.[0]?.length >= 8);
     if (!serviceKeys.length) throw new Error("No usable bus services in the data");
+    pool = buildPool($("region").value);
     startNewRound();
   } catch (err) {
     routeTypeTag.textContent = "No bus data";
@@ -127,6 +163,7 @@ function startNewRound() {
   roundOver = false;
   hintLevel = 0;
   routeLayer.clearLayers();
+  wrongLayer.clearLayers();
   hintText.textContent = "";
   statusText.className = "status-box";
   statusText.textContent = "Which Singapore bus service follows this route?";
@@ -137,8 +174,8 @@ function startNewRound() {
 
   const previous = currentService;
   do {
-    currentService = serviceKeys[Math.floor(Math.random() * serviceKeys.length)];
-  } while (currentService === previous && serviceKeys.length > 1);
+    currentService = pool[Math.floor(Math.random() * pool.length)];
+  } while (currentService === previous && pool.length > 1);
 
   const [dir1, dir2] = servicesData[currentService].routes;
   const latlngs1 = toLatLngs(dir1);
@@ -173,6 +210,17 @@ function revealHint() {
   hintText.textContent = text;
 }
 
+// Draws the guessed service in purple; returns false if there is no such service
+function showWrongRoute(guess) {
+  wrongLayer.clearLayers();
+  const key = Object.keys(servicesData).find(k => k.toUpperCase() === guess);
+  if (!key) return false;
+  const lines = servicesData[key].routes.map((codes, i) =>
+    L.polyline(toLatLngs(codes), { color: "#9333ea", weight: 4, opacity: .75, dashArray: i ? "6, 6" : null }).addTo(wrongLayer));
+  map.fitBounds(L.featureGroup([...routeLayer.getLayers(), ...lines]).getBounds(), { padding: [30, 30] });
+  return true;
+}
+
 function submitGuess() {
   if (roundOver) return;
   const raw = guessInput.value.trim().toUpperCase();
@@ -184,9 +232,12 @@ function submitGuess() {
     setStreak(streak + 1);
     endRound(true, `Correct! It's Bus ${currentService} (+${points} pts).`);
   } else {
-    setStreak(0);
+    const found = showWrongRoute(raw);
+    if (found) setStreak(0);
     statusText.className = "status-box error";
-    statusText.textContent = `Not Bus ${raw}. Try again or use a hint!`;
+    statusText.textContent = found
+      ? `Not Bus ${raw} (its route is in purple). Try again or use a hint!`
+      : `There's no Bus ${raw}. Check the number and try again.`;
     guessInput.select();
   }
 }
@@ -214,6 +265,12 @@ skipBtn.addEventListener("click", () => {
   endRound(false, `Skipped! The answer was Bus ${currentService}.`);
 });
 nextBtn.addEventListener("click", startNewRound);
+$("region").addEventListener("change", e => {
+  if (!serviceKeys.length) return;
+  if (!roundOver) setStreak(0); // changing region mid-round counts as giving up
+  pool = buildPool(e.target.value);
+  startNewRound();
+});
 initGame();
 </script>
 </body>
