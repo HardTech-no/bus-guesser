@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>SG Bus Guesser</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
@@ -40,6 +40,27 @@ body.over:not(.learn) #keypad { display: none; }
 .success { color: #4ade80; font-weight: 600; }
 .error { color: #f87171; font-weight: 600; }
 .hint-box { font-size: .85rem; color: #fcd34d; }
+body:not(.kb) #keypad { display: none; }
+#keypad .hide { grid-column: span 2; }
+.controls { padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
+header { padding-top: calc(12px + env(safe-area-inset-top, 0px)); }
+.leaflet-control-attribution { font-size: 9px; }
+@media (max-width: 600px) {
+  header { padding: calc(8px + env(safe-area-inset-top, 0px)) 10px 8px; gap: 6px; }
+  h1 { font-size: 1rem; }
+  header select { order: 1; flex: 1; }
+  .stats { gap: 10px; font-size: .85rem; }
+  .controls { padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px)); gap: 6px; }
+  .legend { font-size: .75rem; }
+  .legend span:not(#route-type-tag), .leaflet-control-zoom { display: none; }
+  .status-box { min-height: 0; font-size: .85rem; }
+  .hint-box:empty { display: none; }
+  .row { gap: 6px; }
+  .row input { order: -2; flex: 1 1 60%; min-width: 0; }
+  .row .btn-guess { order: -1; flex: 1; }
+  .row .btn-hint, .row .btn-skip, .row .btn-next { flex: 1; }
+  #banner { font-size: 1.05rem; padding: 9px 16px; }
+}
 </style>
 </head>
 <body>
@@ -79,7 +100,7 @@ body.over:not(.learn) #keypad { display: none; }
     <button class="btn-hint" id="dir-btn">Other direction</button>
   </div>
   <div class="row quiz-only">
-    <input type="text" id="guess-input" inputmode="none" placeholder="Bus no. (e.g. 190, 96, 14A)" disabled autocomplete="off">
+    <input type="text" id="guess-input" inputmode="none" placeholder="Tap to enter bus no." disabled autocomplete="off">
     <button class="btn-guess" id="guess-btn" disabled>Guess</button>
     <button class="btn-hint" id="hint-btn" disabled>Hint (0/2)</button>
     <button class="btn-skip" id="skip-btn" disabled>Give Up</button>
@@ -121,8 +142,14 @@ banner.id = "banner";
 banner.setAttribute("role", "status");
 map.getContainer().appendChild(banner);
 
+function setKeypad(open) {
+  document.body.classList.toggle("kb", open);
+  map.invalidateSize();
+}
+
 function setOver(over) {
   document.body.classList.toggle("over", over);
+  document.body.classList.remove("kb"); // keypad starts hidden
   if (!over) banner.style.display = "none";
   map.invalidateSize();
 }
@@ -130,11 +157,12 @@ function setOver(over) {
 // On-screen keys: digits plus only the suffix letters that real services use
 function buildKeypad() {
   const suffixes = [...new Set(serviceKeys.map(k => k.replace(/\d/g, "").toUpperCase()).filter(Boolean))].sort();
-  for (const key of [..."1234567890", ...suffixes, "⌫", "Enter"]) {
+  for (const key of [..."1234567890", ...suffixes, "⌫", "Hide", "Enter"]) {
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = key;
     if (key === "Enter") button.className = "enter";
+    if (key === "Hide") button.className = "hide";
     button.addEventListener("click", () => pressKey(key));
     $("keypad").appendChild(button);
   }
@@ -143,8 +171,12 @@ function buildKeypad() {
 function pressKey(key) {
   const learning = $("mode").value === "learn";
   const input = $(learning ? "learn-input" : "guess-input");
+  if (key === "Hide") return setKeypad(false);
   if (input.disabled) return;
-  if (key === "Enter") return learning ? showTyped() : submitGuess();
+  if (key === "Enter") {
+    setKeypad(false); // close first so the map fits the route at full size
+    return learning ? showTyped() : submitGuess();
+  }
   if (key === "⌫") input.value = input.value.slice(0, -1);
   else if (learning && findKey(input.value.toUpperCase()) === learnKey && /\d/.test(key) && input.dataset.fresh) input.value = key;
   else input.value = (input.value + key).slice(0, 5);
@@ -326,7 +358,6 @@ function startNewRound() {
 
   const isLoop = dir1[0] === dir1[dir1.length - 1];
   routeTypeTag.textContent = isLoop ? "Type: Loop Service" : dir2?.length ? "Type: Two-way Service" : "Type: One-way Service";
-  guessInput.focus();
 }
 
 function revealHint() {
@@ -414,6 +445,8 @@ skipBtn.addEventListener("click", () => {
   endRound(false, `Skipped! The answer was Bus ${currentService}.`);
 });
 nextBtn.addEventListener("click", startNewRound);
+for (const id of ["guess-input", "learn-input"]) $(id).addEventListener("click", () => setKeypad(true));
+map.on("click", () => setKeypad(false));
 $("region").addEventListener("change", refresh);
 $("mode").addEventListener("change", refresh);
 $("prev-btn").addEventListener("click", () => stepRoute(-1));
