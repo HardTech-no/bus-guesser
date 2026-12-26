@@ -27,6 +27,11 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 select { padding: 6px 10px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; font-size: 1rem; }
 .learn-only, body.learn .quiz-only { display: none !important; }
 body.learn .learn-only { display: flex !important; }
+#keypad { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+#keypad button { background: #334155; color: #f8fafc; padding: 9px 0; font-size: 1.05rem; touch-action: manipulation; }
+#keypad .enter { background: #22c55e; color: #052e16; grid-column: span 2; }
+body.over:not(.learn) #keypad { display: none; }
+#banner { display: none; position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 1000; background: #16a34a; color: #fff; padding: 12px 22px; border-radius: 12px; font-size: 1.3rem; font-weight: 800; white-space: nowrap; box-shadow: 0 4px 16px #0006; pointer-events: none; }
 .btn-guess { background: #22c55e; color: #052e16; }
 .btn-hint { background: #f59e0b; color: #451a03; }
 .btn-skip { background: #475569; color: #f8fafc; }
@@ -68,18 +73,19 @@ body.learn .learn-only { display: flex !important; }
   <div class="status-box" id="status-text" aria-live="polite">Loading bus data...</div>
   <div class="row learn-only">
     <button class="btn-skip" id="prev-btn">Previous</button>
-    <input type="text" id="learn-input" aria-label="Bus number" placeholder="Bus no." autocomplete="off">
+    <input type="text" id="learn-input" inputmode="none" aria-label="Bus number" placeholder="Bus no." autocomplete="off">
     <button class="btn-guess" id="show-btn">Show</button>
     <button class="btn-skip" id="forward-btn">Next</button>
     <button class="btn-hint" id="dir-btn">Other direction</button>
   </div>
   <div class="row quiz-only">
-    <input type="text" id="guess-input" placeholder="Bus no. (e.g. 190, 96, 14A)" disabled autocomplete="off">
+    <input type="text" id="guess-input" inputmode="none" placeholder="Bus no. (e.g. 190, 96, 14A)" disabled autocomplete="off">
     <button class="btn-guess" id="guess-btn" disabled>Guess</button>
     <button class="btn-hint" id="hint-btn" disabled>Hint (0/2)</button>
     <button class="btn-skip" id="skip-btn" disabled>Give Up</button>
     <button class="btn-next" id="next-btn">Next Route →</button>
   </div>
+  <div id="keypad"></div>
 </div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -110,6 +116,40 @@ L.tileLayer("https://www.onemap.gov.sg/maps/tiles/Default/{z}/{x}/{y}.png", {
 
 const routeLayer = L.layerGroup().addTo(map);
 const wrongLayer = L.layerGroup().addTo(map);
+const banner = document.createElement("div");
+banner.id = "banner";
+banner.setAttribute("role", "status");
+map.getContainer().appendChild(banner);
+
+function setOver(over) {
+  document.body.classList.toggle("over", over);
+  if (!over) banner.style.display = "none";
+  map.invalidateSize();
+}
+
+// On-screen keys: digits plus only the suffix letters that real services use
+function buildKeypad() {
+  const suffixes = [...new Set(serviceKeys.map(k => k.replace(/\d/g, "").toUpperCase()).filter(Boolean))].sort();
+  for (const key of [..."1234567890", ...suffixes, "⌫", "Enter"]) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = key;
+    if (key === "Enter") button.className = "enter";
+    button.addEventListener("click", () => pressKey(key));
+    $("keypad").appendChild(button);
+  }
+}
+
+function pressKey(key) {
+  const learning = $("mode").value === "learn";
+  const input = $(learning ? "learn-input" : "guess-input");
+  if (input.disabled) return;
+  if (key === "Enter") return learning ? showTyped() : submitGuess();
+  if (key === "⌫") input.value = input.value.slice(0, -1);
+  else if (learning && findKey(input.value.toUpperCase()) === learnKey && /\d/.test(key) && input.dataset.fresh) input.value = key;
+  else input.value = (input.value + key).slice(0, 5);
+  delete input.dataset.fresh;
+}
 let pool = [], missed = false, learnKey = null, learnDir = 0;
 const STORE = "busGuesserMistakes";
 let mistakes = new Set();
@@ -141,6 +181,7 @@ function showRoute(key) {
   map.invalidateSize();
   if (points.length) map.fitBounds(line.getBounds(), { padding: [30, 30] });
   $("learn-input").value = key;
+  $("learn-input").dataset.fresh = "1";
   $("dir-btn").disabled = routes.length < 2;
   routeTypeTag.textContent = `Direction ${learnDir + 1} of ${routes.length}`;
   statusText.className = "status-box";
@@ -164,6 +205,7 @@ function refresh() {
   if (mode === "review") pool = pool.filter(k => mistakes.has(k));
   wrongLayer.clearLayers();
   hintText.textContent = "";
+  setOver(false);
   if (mode === "learn") {
     roundOver = true;
     pool = [...pool].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
@@ -211,6 +253,7 @@ function initGame() {
     serviceKeys = Object.keys(servicesData).filter(k =>
       /^\d+[A-Z]?$/i.test(k) && servicesData[k].routes?.[0]?.length >= 8);
     if (!serviceKeys.length) throw new Error("No usable bus services in the data");
+    buildKeypad();
     refresh();
   } catch (err) {
     routeTypeTag.textContent = "No bus data";
@@ -234,6 +277,7 @@ function setStreak(value) {
 
 function startNewRound() {
   missed = false;
+  setOver(false);
   if ($("mode").value === "review") {
     pool = buildPool($("region").value).filter(k => mistakes.has(k));
     if (!pool.length) {
@@ -334,12 +378,20 @@ function submitGuess() {
     statusText.textContent = found
       ? `Not Bus ${raw} (its route is in purple). Try again or use a hint!`
       : `There's no Bus ${raw}. Check the number and try again.`;
-    guessInput.select();
+    guessInput.value = "";
   }
 }
 
 function endRound(won, message) {
   roundOver = true;
+  wrongLayer.clearLayers(); // only the answer stays on the map
+  setOver(true);
+  if (won) {
+    routeLayer.eachLayer(l => { if (l instanceof L.Polyline) l.setStyle({ color: "#16a34a", weight: 7, opacity: 1 }); });
+    banner.textContent = `✓ Correct! Bus ${currentService}`;
+    banner.style.display = "block";
+  }
+  map.fitBounds(L.featureGroup(routeLayer.getLayers()).getBounds(), { padding: [45, 45] });
   const { name } = servicesData[currentService];
   statusText.className = `status-box ${won ? "success" : "error"}`;
   statusText.textContent = message + (name ? ` (${name})` : "");
